@@ -358,6 +358,15 @@
   .c-src.est { background: var(--highlight-soft); color: var(--ink); border: 1px solid var(--line); }
   .shop-hint { font-size: 12px; color: var(--muted); padding: 8px 20px 0; }
   .shop-status { font-size: 12px; color: var(--accent); padding: 4px 20px 0; min-height: 18px; }
+  .keybox { margin-top: 12px; font-size: 13px; max-width: 420px; }
+  .keybox summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+  .keybody { margin-top: 8px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .keybody input { width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; font-size: 13px; background: var(--bg); color: var(--ink); }
+  .keybtns { display: flex; gap: 8px; margin-top: 8px; }
+  .keybtns button { border: none; background: var(--accent); color: #FBF7EF; border-radius: 7px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .keybtns button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  .keymsg { margin-top: 8px; color: var(--ink); word-break: break-word; }
+  .keyhelp { margin-top: 6px; color: var(--muted); font-size: 12px; }
   .suggestions { grid-column: 1 / -1; }
   .suggestions .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   .sugg-sub { font-size: 13px; color: var(--muted); margin: 4px 0 0; font-weight: 400; }
@@ -415,6 +424,18 @@
       </form>
     </div>
   </div>
+  <details class="keybox ui" id="keyBox">
+    <summary>🔑 API key <span id="keyState"></span></summary>
+    <div class="keybody">
+      <input type="password" id="keyInput" placeholder="Paste your Gemini API key" autocomplete="off">
+      <div class="keybtns">
+        <button type="button" id="keySave">Save &amp; test</button>
+        <button type="button" class="ghost" id="keyRemove">Remove</button>
+      </div>
+      <div class="keymsg" id="keyMsg"></div>
+      <div class="keyhelp">Free key: aistudio.google.com/app/apikey. It is kept only in this browser, never in the file.</div>
+    </div>
+  </details>
 </header>
 <main>
   <div class="notice" id="notice" style="display:none;"></div>
@@ -472,48 +493,91 @@ const MEALS = ["Lunch","Dinner"];
 function getTodayIdx() { return (new Date().getDay() + 6) % 7; }
 let todayIdx = getTodayIdx();
 
-// ---- AI settings (Google Gemini, free tier) ----
-// Get a free key at https://aistudio.google.com/app/apikey
-// Paste it below, or leave it empty and the page will ask you once (it is then kept in your browser).
-const GEMINI_API_KEY = "AQ.Ab8RN6JvTr5fV1xc7CMZfin-OC9IHS2gKB4qvUBZzcaGBn4pKQ";
-// Free-tier models, tried in order. If one returns 404 (not available for new keys), the next one is used.
-const GEMINI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"];
+// ---- AI settings (Google Gemini) ----
+// The API key is NOT written in this file. Click "🔑 API key" at the top of the page and paste it there.
+// It stays only in this browser. Get a free key at https://aistudio.google.com/app/apikey
+// OPTIONAL: to let everyone use the AI features without their own key, deploy worker.js on Cloudflare
+// (free) and paste its address here, e.g. "https://menu-proxy.yourname.workers.dev".
+// Your Gemini key then lives only on that server, never in this page. Leave empty to use the 🔑 box instead.
+const PROXY_URL = "";
 
-function getApiKey() {
-  if (GEMINI_API_KEY) return GEMINI_API_KEY;
-  let k = localStorage.getItem("gemini-key");
-  if (!k) {
-    k = (prompt("Paste your free Gemini API key (get it at aistudio.google.com/app/apikey):") || "").trim();
-    if (k) localStorage.setItem("gemini-key", k);
+function geminiFetch(path, init) {
+  init = init || {};
+  const headers = Object.assign({}, init.headers);
+  if (PROXY_URL) {
+    return fetch(PROXY_URL.replace(/\/+$/, "") + path, Object.assign({}, init, { headers }));
   }
-  return k;
+  headers["x-goog-api-key"] = getApiKey();
+  return fetch("https://generativelanguage.googleapis.com" + path, Object.assign({}, init, { headers }));
+}
+
+const FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash-lite"];
+let lastModelUsed = "";
+
+// Leave this empty in the version you put on GitHub. A key typed in the 🔑 box always wins over this one.
+const GEMINI_API_KEY = "";
+function getApiKey() { return (localStorage.getItem("gemini-key") || GEMINI_API_KEY || "").trim(); }
+
+// turns a failed response into an error that shows Google's real explanation
+async function readApiError(res) {
+  let msg = "";
+  try { const j = await res.json(); msg = (j && j.error && j.error.message) || ""; } catch (e) {}
+  return new Error("HTTP " + res.status + (msg ? ": " + msg : ""));
+}
+
+function parseJsonLoose(txt) {
+  const clean = String(txt).replace(/```json|```/g, "").trim();
+  try { return JSON.parse(clean); } catch (e) {}
+  const m = clean.match(/\[[\s\S]*\]|\{[\s\S]*\}/);
+  if (!m) throw new Error("the AI answer was not valid JSON");
+  return JSON.parse(m[0]);
+}
+
+// asks Google which models this key can use, so outdated model names never break the app
+async function getModels(key) {
+  try {
+    const cached = JSON.parse(localStorage.getItem("gemini-models") || "null");
+    if (cached && cached.k === (PROXY_URL ? "proxy" : key.slice(-8)) && Date.now() - cached.at < 6 * 3600 * 1000 && cached.list && cached.list.length) return cached.list;
+  } catch (e) {}
+  const res = await geminiFetch("/v1beta/models?pageSize=200");
+  if (!res.ok) throw await readApiError(res); // bad / blocked key shows up here with Google's message
+  const data = await res.json();
+  const bad = /(image|tts|embedding|live|audio|vision|robotics|computer|learnlm|gemma|imagen|veo|aqa|nano|banana|customtools|-pro)/i;
+  const score = n => (/lite/.test(n) ? 0 : 2) + (/preview|exp/.test(n) ? 1 : 0);
+  let names = (data.models || [])
+    .filter(m => (m.supportedGenerationMethods || []).indexOf("generateContent") !== -1)
+    .map(m => String(m.name || "").replace(/^models\//, ""))
+    .filter(n => /^gemini-/.test(n) && !bad.test(n));
+  names.sort((x, y) => score(x) - score(y) || y.localeCompare(x, undefined, { numeric: true }));
+  names = names.slice(0, 6);
+  if (!names.length) names = FALLBACK_MODELS;
+  try { localStorage.setItem("gemini-models", JSON.stringify({ k: (PROXY_URL ? "proxy" : key.slice(-8)), at: Date.now(), list: names })); } catch (e) {}
+  return names;
 }
 
 async function askGemini(promptText, opts) {
   opts = opts || {};
   const key = getApiKey();
-  if (!key) throw new Error("Missing API key");
-  let lastStatus = 0;
-  for (const model of GEMINI_MODELS) {
-    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", {
+  if (!key && !PROXY_URL) throw new Error("no API key: click the 🔑 API key button at the top and paste your key");
+  const models = await getModels(key);
+  let lastErr = null;
+  for (const model of models) {
+    const res = await geminiFetch("/v1beta/models/" + model + ":generateContent", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: promptText }] }],
         generationConfig: Object.assign({ responseMimeType: "application/json" }, opts.temperature !== undefined ? { temperature: opts.temperature } : {})
       })
     });
-    if (res.status === 404 || res.status === 429 || res.status === 503) { lastStatus = res.status; continue; } // unavailable or rate-limited: try the next model
-    if (!res.ok) {
-      if (res.status === 400 || res.status === 403) localStorage.removeItem("gemini-key");
-      throw new Error("HTTP " + res.status);
-    }
+    if (res.status === 404 || res.status === 429 || res.status === 503) { lastErr = await readApiError(res); continue; } // unavailable or rate-limited: next model
+    if (!res.ok) throw await readApiError(res);
     const data = await res.json();
     const parts = (data.candidates && data.candidates[0] && data.candidates[0].content.parts) || [];
-    const txt = parts.map(p => p.text || "").join("") || "[]";
-    return JSON.parse(txt.replace(/```json|```/g, "").trim());
+    lastModelUsed = model;
+    return parseJsonLoose(parts.map(p => p.text || "").join("") || "[]");
   }
-  throw new Error("HTTP " + lastStatus + ": no free model available, update GEMINI_MODELS");
+  throw lastErr || new Error("HTTP 404: no usable model for this key");
 }
 // -------------------------------------------------
 let state = { profiles: [], activeId: null, data: {} };
@@ -801,7 +865,7 @@ async function generateForMeal(prof, day, meal, rawText) {
         setStatus("Gemini's free request limit was reached (HTTP 429). Wait a few minutes, then click out of the meal cell again.");
       }
     } else {
-      setStatus("Couldn't generate the ingredients (" + e.message + "). Check your API key and try again.");
+      setStatus("Couldn't generate the ingredients (" + e.message + "). Click 🔑 API key at the top to check your key.");
     }
   }
 }
@@ -872,20 +936,21 @@ function shoppingSignature() {
 // Gemini call WITH Google Search, so it can look up real prices
 async function askGeminiGrounded(promptText) {
   const key = getApiKey();
-  if (!key) throw new Error("Missing API key");
-  let lastStatus = 0;
-  for (const model of GEMINI_MODELS) {
-    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", {
+  if (!key && !PROXY_URL) throw new Error("no API key: click the 🔑 API key button at the top and paste your key");
+  const models = await getModels(key);
+  let lastErr = null;
+  for (const model of models) {
+    const res = await geminiFetch("/v1beta/models/" + model + ":generateContent", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: promptText }] }],
         tools: [{ google_search: {} }],
         generationConfig: { temperature: 0 }
       })
     });
-    if (res.status === 404 || res.status === 429 || res.status === 503) { lastStatus = res.status; continue; }
-    if (!res.ok) throw new Error("HTTP " + res.status);
+    if (res.status === 404 || res.status === 429 || res.status === 503) { lastErr = await readApiError(res); continue; }
+    if (!res.ok) throw await readApiError(res);
     const data = await res.json();
     const parts = (data.candidates && data.candidates[0] && data.candidates[0].content.parts) || [];
     const txt = parts.map(p => p.text || "").join("");
@@ -893,7 +958,7 @@ async function askGeminiGrounded(promptText) {
     if (!m) throw new Error("no price list in the answer");
     return JSON.parse(m[0]);
   }
-  throw new Error("HTTP " + lastStatus);
+  throw lastErr || new Error("HTTP 404: no usable model for this key");
 }
 
 function renderCostBase() {
@@ -1081,7 +1146,7 @@ async function loadSuggestions() {
     const err = document.createElement("div");
     err.className = "empty-hint";
     err.style.gridColumn = "1 / -1";
-    err.textContent = "Couldn't get suggestions (" + e.message + "). Check your API key and try again.";
+    err.textContent = "Couldn't get suggestions (" + e.message + "). Click 🔑 API key at the top to check your key.";
     grid.appendChild(err);
   }
   btn.disabled = false;
@@ -1223,6 +1288,40 @@ document.getElementById("clearBtn").addEventListener("click", () => {
   buildGrid();
   setStatus("Week cleared (remember to save).");
 });
+
+function refreshKeyState() {
+  document.getElementById("keyState").textContent = getApiKey() ? "· saved" : "· missing";
+}
+document.getElementById("keySave").addEventListener("click", async () => {
+  const input = document.getElementById("keyInput");
+  const msg = document.getElementById("keyMsg");
+  const v = input.value.trim();
+  if (!v) { msg.textContent = "Paste a key first."; return; }
+  localStorage.setItem("gemini-key", v);
+  localStorage.removeItem("gemini-models");
+  msg.textContent = "Testing the key…";
+  try {
+    await askGemini('Reply with the JSON array ["ok"].', { temperature: 0 });
+    msg.textContent = "The key works ✓ (model: " + lastModelUsed + ")";
+    input.value = "";
+  } catch (e) {
+    msg.textContent = "Problem with the key: " + e.message;
+  }
+  refreshKeyState();
+});
+document.getElementById("keyRemove").addEventListener("click", () => {
+  localStorage.removeItem("gemini-key");
+  localStorage.removeItem("gemini-models");
+  document.getElementById("keyMsg").textContent = "Key removed from this browser.";
+  refreshKeyState();
+});
+refreshKeyState();
+if (PROXY_URL) {
+  document.getElementById("keyBox").style.display = "none";
+} else if (!getApiKey()) {
+  document.getElementById("keyBox").open = true;
+  document.getElementById("keyMsg").textContent = "Paste your free Gemini key to enable ingredients, suggestions and prices.";
+}
 
 init();
 window.addEventListener("beforeunload", saveToLocal);
