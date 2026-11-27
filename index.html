@@ -17,83 +17,12 @@
   window.firebase = { initializeApp, getAuth, signInAnonymously, onAuthStateChanged, signOut, getFirestore, doc, getDoc, setDoc, updateDoc, onSnapshot, collection, query, where, getDocs, writeBatch, serverTimestamp, deleteDoc };
 </script>
 
-<!-- Firebase config loaded dynamically -->
-<script id="firebase-config-loader"></script>
+<!-- Firebase config (generated at build time from GitHub Secrets) -->
+<script src="firebase-config.js"></script>
 
 <link rel="stylesheet" href="styles.css">
 </head>
 <body class="ui">
-
-<!-- Firebase Setup Screen (shown when config is missing) -->
-<div id="firebaseSetupScreen" class="setup-screen" style="display:none;">
-  <div class="setup-card">
-    <div class="setup-icon">🔥</div>
-    <h1>Firebase Setup Required</h1>
-    <p>This app needs a Firebase project to sync your menus across devices and enable shared menus.</p>
-
-    <div class="setup-steps">
-      <div class="setup-step">
-        <span class="step-num">1</span>
-        <div>
-          <strong>Create a Firebase project</strong><br>
-          <a href="https://console.firebase.google.com/" target="_blank" rel="noopener">console.firebase.google.com</a> → "Add project" → name it (e.g. "weekly-menu")
-        </div>
-      </div>
-      <div class="setup-step">
-        <span class="step-num">2</span>
-        <div>
-          <strong>Enable Authentication</strong><br>
-          In Firebase Console: <em>Authentication</em> → <em>Get started</em> → <em>Sign-in method</em> → Enable <strong>Anonymous</strong> → Save
-        </div>
-      </div>
-      <div class="setup-step">
-        <span class="step-num">3</span>
-        <div>
-          <strong>Enable Firestore</strong><br>
-          In Firebase Console: <em>Firestore Database</em> → <em>Create database</em> → Start in <strong>test mode</strong> → Choose region → Enable
-        </div>
-      </div>
-      <div class="setup-step">
-        <span class="step-num">4</span>
-        <div>
-          <strong>Get your config</strong><br>
-          In Firebase Console: <em>Project Settings</em> (gear icon) → <em>General</em> → Scroll to "Your apps" → Click <em>Web</em> (</>) → Register app → Copy the <code>firebaseConfig</code> object
-        </div>
-      </div>
-      <div class="setup-step">
-        <span class="step-num">5</span>
-        <div>
-          <strong>Add config to this app</strong><br>
-          Create a file named <code>firebase-config.js</code> in this folder with your config:
-        </div>
-      </div>
-    </div>
-
-    <details class="setup-code">
-      <summary>Show firebase-config.js template</summary>
-      <pre><code id="configTemplate">// COPY THIS CONTENT TO firebase-config.js
-const firebaseConfig = {
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT.firebaseapp.com",
-  databaseURL: "https://YOUR_PROJECT-default-rtdb.REGION.firebasedatabase.app",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT.appspot.com",
-  messagingSenderId: "YOUR_SENDER_ID",
-  appId: "1:YOUR_SENDER_ID:web:YOUR_APP_ID",
-  measurementId: "G-XXXXXXXXXX"
-};
-window.FIREBASE_CONFIG = firebaseConfig;</code></pre>
-      <button type="button" class="header-btn primary" onclick="copyConfigTemplate()">Copy to Clipboard</button>
-    </details>
-
-    <p class="setup-note">💡 For GitHub Pages: add the config values as <strong>GitHub Secrets</strong> and use a build step, or host on Firebase Hosting instead (<code>firebase deploy</code>).</p>
-
-    <button type="button" class="header-btn primary" id="retryFirebaseBtn" style="margin-top: 16px; width: 100%;">I've added firebase-config.js — Retry</button>
-  </div>
-</div>
-
-<!-- Main App (hidden until Firebase is ready) -->
-<div id="appContainer" style="display:none;">
 <header>
   <h1 style="font-family: 'Iowan Old Style','Palatino Linotype',Georgia,serif;">Weekly Menu</h1>
   <p class="sub">Write down a meal and the ingredients land in your shopping list on their own.</p>
@@ -172,76 +101,7 @@ window.FIREBASE_CONFIG = firebaseConfig;</code></pre>
     <span class="status ui" id="status"></span>
   </div>
 </main>
-</div>
 
 <script type="module" src="script.js"></script>
-
-<!-- Inline setup screen logic (runs before script.js) -->
-<script>
-(function() {
-  // Check if firebase-config.js exists by trying to load it
-  const loader = document.getElementById('firebase-config-loader');
-  const setupScreen = document.getElementById('firebaseSetupScreen');
-  const appContainer = document.getElementById('appContainer');
-  const retryBtn = document.getElementById('retryFirebaseBtn');
-
-  function showSetup() {
-    setupScreen.style.display = 'flex';
-    appContainer.style.display = 'none';
-  }
-  function showApp() {
-    setupScreen.style.display = 'none';
-    appContainer.style.display = 'block';
-  }
-
-  // Try to load firebase-config.js
-  const script = document.createElement('script');
-  script.src = 'firebase-config.js';
-  script.onload = function() {
-    if (window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey && !window.FIREBASE_CONFIG.apiKey.includes('YOUR_')) {
-      showApp();
-    } else {
-      showSetup();
-    }
-  };
-  script.onerror = function() {
-    showSetup();
-  };
-  loader.appendChild(script);
-
-  retryBtn.addEventListener('click', function() {
-    // Remove old script and try again
-    const oldScript = document.querySelector('script[src="firebase-config.js"]');
-    if (oldScript) oldScript.remove();
-    const newScript = document.createElement('script');
-    newScript.src = 'firebase-config.js?' + Date.now(); // cache bust
-    newScript.onload = function() {
-      if (window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey && !window.FIREBASE_CONFIG.apiKey.includes('YOUR_')) {
-        showApp();
-        // Re-initialize the app
-        if (window.appInit) window.appInit();
-      } else {
-        showSetup();
-      }
-    };
-    newScript.onerror = showSetup;
-    loader.appendChild(newScript);
-  });
-
-  window.copyConfigTemplate = function() {
-    const code = document.getElementById('configTemplate').textContent;
-    navigator.clipboard.writeText(code).then(function() {
-      retryBtn.textContent = 'Copied! Paste into firebase-config.js then click Retry';
-      retryBtn.classList.add('ghost');
-      retryBtn.classList.remove('primary');
-      setTimeout(function() {
-        retryBtn.textContent = 'I\'ve added firebase-config.js — Retry';
-        retryBtn.classList.add('primary');
-        retryBtn.classList.remove('ghost');
-      }, 3000);
-    });
-  };
-})();
-</script>
 </body>
 </html>
