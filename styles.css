@@ -683,6 +683,53 @@ button.ghost.small {
 .presence-dot.active { background: #4F7359; animation: pulse 2s infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
 
+/* Firebase Setup Screen */
+.setup-screen {
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.setup-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  max-width: 560px;
+  width: 100%;
+  padding: 32px;
+  text-align: center;
+}
+.setup-icon { font-size: 56px; margin-bottom: 16px; }
+.setup-card h1 { font-size: 24px; margin: 0 0 8px; }
+.setup-card > p { color: var(--muted); margin: 0 0 24px; line-height: 1.6; }
+.setup-steps { text-align: left; margin-bottom: 24px; }
+.setup-step { display: flex; gap: 16px; margin-bottom: 20px; align-items: flex-start; }
+.step-num {
+  flex-shrink: 0;
+  width: 28px; height: 28px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #FBF7EF;
+  font-weight: 700;
+  font-size: 14px;
+  display: flex; align-items: center; justify-content: center;
+}
+.setup-step div { line-height: 1.6; }
+.setup-step strong { display: block; margin-bottom: 4px; }
+.setup-step em { color: var(--muted); font-style: normal; }
+.setup-step code { background: var(--accent-soft); color: var(--accent); padding: 2px 6px; border-radius: 4px; font-size: 13px; }
+.setup-code { text-align: left; margin-bottom: 16px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.setup-code summary { padding: 12px 16px; cursor: pointer; font-weight: 600; color: var(--accent); }
+.setup-code pre { margin: 0; padding: 16px; background: #1B1C17; color: #EFEBDF; overflow-x: auto; text-align: left; font-size: 12px; line-height: 1.5; }
+.setup-code code { font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace; }
+.setup-note { font-size: 13px; color: var(--muted); line-height: 1.6; margin: 16px 0 0; }
+.setup-note strong { color: var(--ink); }
+
 /* Print styles for shopping list */
 @media print {
   header, .actions, .cost-bar, .cost-detail, .add-row, .suggestions, .toast-container, .modal-overlay { display: none !important; }

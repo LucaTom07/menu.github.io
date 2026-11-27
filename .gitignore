@@ -1,0 +1,16 @@
+# Firebase config (contains secrets)
+firebase-config.js
+
+# Local dev
+*.log
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Desktop.ini

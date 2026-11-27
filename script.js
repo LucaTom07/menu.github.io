@@ -1501,16 +1501,29 @@ async function init() {
     sharedMenus: [], activeSharedMenuId: null, sharedMenuData: {}, sharedMenuUnsubscribes: {}
   };
 
-  const firebaseReady = await initFirebase();
+  // Check if Firebase config is available
+  const hasFirebaseConfig = window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey && !window.FIREBASE_CONFIG.apiKey.includes('YOUR_');
 
-  if (!firebaseReady) {
+  if (hasFirebaseConfig) {
+    const firebaseReady = await initFirebase();
+
+    if (!firebaseReady) {
+      applyLoadedOrDefault(loadFromLocal(), "Luca");
+      setStatus("Data is saved in this browser (offline mode).");
+      renderAll();
+    }
+  } else {
+    // No Firebase config - use localStorage only
     applyLoadedOrDefault(loadFromLocal(), "Luca");
-    setStatus("Data is saved in this browser (offline mode).");
+    setStatus("Data is saved in this browser (Firebase not configured).");
     renderAll();
   }
 
   window.addEventListener("beforeunload", saveCurrentMenu);
 }
+
+// Export for setup screen to call after config is loaded
+window.appInit = init;
 
 setInterval(() => {
   const fresh = getTodayIdx();
@@ -1550,4 +1563,9 @@ function showNotice(html) {
   n.innerHTML = html;
 }
 
-init();
+// Auto-init if not loaded via setup screen (e.g. direct access with config already present)
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}
