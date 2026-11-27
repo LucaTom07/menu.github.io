@@ -1,5 +1,6 @@
-# Firebase config (contains secrets)
-firebase-config.js
+# Firebase config is now committed for zero-setup local development
+# (Firebase API keys are public; security via Firestore rules + authorized domains)
+# firebase-config.js
 
 # Local dev
 *.log
