@@ -110,7 +110,12 @@ let state = {
   sharedMenus: [],        // [{ id, code, name, ownerName, role, lastSynced }]
   activeSharedMenuId: null,  // null = personal menu, else shared menu id
   sharedMenuData: {},     // sharedMenuId -> { week, shopping, mealMeta, members }
-  sharedMenuUnsubscribes: {} // sharedMenuId -> unsubscribe fn
+  sharedMenuUnsubscribes: {}, // sharedMenuId -> unsubscribe fn
+  // Username claim
+  claimedUsername: null,      // username this device has claimed
+  isClaimingUsername: false,  // in claim flow
+  pendingClaimUid: null,      // uid we're trying to claim
+  primaryUid: null            // the UID that owns the data we're viewing (for multi-device)
 };
 
 function emptyWeek() {
@@ -155,6 +160,314 @@ function canEditActiveMenu() {
   return true;
 }
 
+// ===== USERNAME CLAIM FLOW =====
+const USERNAME_KEY = "menu-claimed-username";
+const UID_KEY = "menu-anon-uid";
+
+function getStoredUsername() {
+  return localStorage.getItem(USERNAME_KEY);
+}
+
+function getStoredUid() {
+  return localStorage.getItem(UID_KEY);
+}
+
+function setStoredUsername(username) {
+  localStorage.setItem(USERNAME_KEY, username);
+}
+
+function setStoredUid(uid) {
+  localStorage.setItem(UID_KEY, uid);
+}
+
+function clearStoredAuth() {
+  localStorage.removeItem(USERNAME_KEY);
+  localStorage.removeItem(UID_KEY);
+}
+
+async function checkUsernameExists(username) {
+  if (!db) return null;
+  try {
+    const usernameRef = window.firebase.doc(db, "usernames", username.toLowerCase());
+    const snap = await window.firebase.getDoc(usernameRef);
+    if (snap.exists()) {
+      return snap.data(); // { uid, claimedAt, lastActive, profileNames, mealCount }
+    }
+    return null;
+  } catch (e) {
+    console.error("Check username failed:", e);
+    return null;
+  }
+}
+
+async function claimUsername(username, uid) {
+  if (!db) return false;
+  try {
+    const usernameRef = window.firebase.doc(db, "usernames", username.toLowerCase());
+    const userDocRef = window.firebase.doc(db, "users", uid);
+
+    // Use a transaction to atomically claim username and create user doc
+    await window.firebase.runTransaction(db, async (transaction) => {
+      const usernameSnap = await transaction.get(usernameRef);
+      if (usernameSnap.exists()) {
+        throw new Error("Username already claimed");
+      }
+
+      // Create username mapping
+      transaction.set(usernameRef, {
+        uid: uid,
+        claimedAt: window.firebase.serverTimestamp(),
+        lastActive: window.firebase.serverTimestamp(),
+        profileNames: ["Luca"],
+        mealCount: 0
+      });
+
+      // Create initial user document
+      const id = makeId();
+      transaction.set(userDocRef, {
+        profiles: [{ id, name: "Luca" }],
+        data: { [id]: emptyProfileData() },
+        sharedMenus: [],
+        activeId: id,
+        activeSharedMenuId: null,
+        updatedAt: window.firebase.serverTimestamp()
+      });
+    });
+
+    setStoredUsername(username);
+    setStoredUid(uid);
+    state.claimedUsername = username;
+    state.primaryUid = uid; // New claim - this device owns the data
+    return true;
+  } catch (e) {
+    console.error("Claim username failed:", e);
+    throw e;
+  }
+}
+
+async function linkToExistingUsername(username, newUid) {
+  if (!db) return false;
+  try {
+    const usernameRef = window.firebase.doc(db, "usernames", username.toLowerCase());
+    const usernameSnap = await window.firebase.getDoc(usernameRef);
+    if (!usernameSnap.exists()) {
+      throw new Error("Username not found");
+    }
+    const usernameData = usernameSnap.data();
+    const targetUid = usernameData.uid;
+
+    if (targetUid === newUid) {
+      // Already linked to this device
+      setStoredUsername(username);
+      setStoredUid(newUid);
+      state.claimedUsername = username;
+      return true;
+    }
+
+    // Link this device's anonymous UID to the existing username
+    // We'll store multiple UIDs per username for multi-device support
+    await window.firebase.updateDoc(usernameRef, {
+      uids: window.firebase.arrayUnion(newUid),
+      lastActive: window.firebase.serverTimestamp()
+    });
+
+    setStoredUsername(username);
+    setStoredUid(newUid);
+    state.claimedUsername = username;
+    return true;
+  } catch (e) {
+    console.error("Link username failed:", e);
+    throw e;
+  }
+}
+
+async function getUserDataForUsername(username) {
+  if (!db) return null;
+  try {
+    const usernameRef = window.firebase.doc(db, "usernames", username.toLowerCase());
+    const usernameSnap = await window.firebase.getDoc(usernameRef);
+    if (!usernameSnap.exists()) return null;
+
+    const usernameData = usernameSnap.data();
+    const uid = usernameData.uid; // Primary UID (first device)
+
+    const userDocRef = window.firebase.doc(db, "users", uid);
+    const userSnap = await window.firebase.getDoc(userDocRef);
+    if (!userSnap.exists()) return null;
+
+    return { uid, usernameData, userData: userSnap.data() };
+  } catch (e) {
+    console.error("Get user data failed:", e);
+    return null;
+  }
+}
+
+function formatLastActive(timestamp) {
+  if (!timestamp) return "Never";
+  const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+  const now = new Date();
+  const diffMs = now - date;
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
+  const diffMins = Math.floor(diffMs / (1000 * 60));
+
+  if (diffDays > 0) return `${diffDays}d ago`;
+  if (diffHours > 0) return `${diffHours}h ago`;
+  if (diffMins > 0) return `${diffMins}m ago`;
+  return "Just now";
+}
+
+function buildUsernameProof(usernameData, userData) {
+  const profiles = userData?.profiles || [];
+  const profileNames = profiles.map(p => p.name).join(", ") || "No profiles";
+  const totalMeals = userData?.data ?
+    Object.values(userData.data).reduce((sum, d) =>
+      sum + Object.values(d.week || {}).flatMap(m => Object.values(m)).filter(Boolean).length, 0) : 0;
+  const sharedCount = userData?.sharedMenus?.length || 0;
+  const lastActive = formatLastActive(usernameData?.lastActive);
+
+  return {
+    profileNames,
+    totalMeals,
+    sharedCount,
+    lastActive
+  };
+}
+
+function showUsernameEntryModal() {
+  state.isClaimingUsername = true;
+
+  const modal = createModal("Welcome to Weekly Menu", `
+    <p style="color: var(--muted); margin-bottom: 20px; text-align: left;">
+      Enter your username to sync your menu across devices.
+    </p>
+    <div class="form-group">
+      <label class="form-label">Username</label>
+      <input type="text" class="form-input" id="usernameInput" placeholder="e.g. luca" autocomplete="username" style="text-transform: lowercase;" maxlength="30">
+    </div>
+    <p style="font-size: 12px; color: var(--muted); text-align: left; margin-top: 8px;">
+      No password needed. If the username exists, we'll show you proof it's yours.
+    </p>
+  `, [
+    { text: "Continue", class: "primary", onclick: async () => handleUsernameSubmit() }
+  ]);
+
+  document.body.appendChild(modal);
+  requestAnimationFrame(() => {
+    modal.classList.add("open");
+    document.getElementById("usernameInput").focus();
+  });
+
+  // Enter key submits
+  document.getElementById("usernameInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") handleUsernameSubmit();
+  });
+}
+
+async function handleUsernameSubmit() {
+  const input = document.getElementById("usernameInput");
+  const username = input.value.trim().toLowerCase();
+  if (!username) {
+    setStatus("Enter a username");
+    return;
+  }
+
+  if (!/^[a-z0-9_-]{2,30}$/.test(username)) {
+    setStatus("Username: 2-30 chars, letters/numbers/_- only");
+    return;
+  }
+
+  setStatus("Checking username…");
+  const existing = await checkUsernameExists(username);
+
+  if (existing) {
+    // Username exists - show proof and ask to claim
+    const userDataResult = await getUserDataForUsername(username);
+    closeModal(document.querySelector(".modal-overlay"));
+    showClaimProofModal(username, existing, userDataResult);
+  } else {
+    // New username - claim it
+    closeModal(document.querySelector(".modal-overlay"));
+    setStatus("Creating your menu…");
+    try {
+      await claimUsername(username, currentUser.uid);
+      setStatus("Welcome, " + username + "! ✓");
+      setupUserDocListener(currentUser.uid);
+    } catch (e) {
+      setStatus("Failed: " + e.message);
+      showUsernameEntryModal(); // retry
+    }
+  }
+}
+
+function showClaimProofModal(username, usernameData, userDataResult) {
+  const proof = buildUsernameProof(usernameData, userDataResult?.userData);
+
+  const modal = createModal("Is this your menu?", `
+    <p style="color: var(--muted); margin-bottom: 20px; text-align: left;">
+      Username: <strong>${username}</strong> already exists. Here's what we found:
+    </p>
+    <div style="background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 20px; text-align: left;">
+      <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
+        <div><strong>Profiles</strong><br><span style="color: var(--muted);">${proof.profileNames}</span></div>
+        <div><strong>Meals planned</strong><br><span style="color: var(--muted);">${proof.totalMeals}</span></div>
+        <div><strong>Shared menus</strong><br><span style="color: var(--muted);">${proof.sharedCount}</span></div>
+        <div><strong>Last active</strong><br><span style="color: var(--muted);">${proof.lastActive}</span></div>
+      </div>
+    </div>
+    <p style="color: var(--muted); font-size: 14px; text-align: left;">
+      If this looks like your data, click <strong>"Yes, that's me"</strong> to link this device.
+    </p>
+  `, [
+    { text: "No, different username", class: "ghost", onclick: () => {
+      closeModal(document.querySelector(".modal-overlay"));
+      showUsernameEntryModal();
+    }},
+    { text: "Yes, that's me", class: "primary", onclick: async () => {
+      closeModal(document.querySelector(".modal-overlay"));
+      setStatus("Linking your account…");
+      try {
+        await linkToExistingUsername(username, currentUser.uid);
+        setStatus("Linked to " + username + " ✓");
+        // Listen to the ORIGINAL user's document (the one that owns the data)
+        const userDataResult = await getUserDataForUsername(username);
+        if (userDataResult) {
+          setupUserDocListener(userDataResult.uid);
+        }
+      } catch (e) {
+        setStatus("Failed: " + e.message);
+        showUsernameEntryModal();
+      }
+    }}
+  ]);
+
+  document.body.appendChild(modal);
+  requestAnimationFrame(() => modal.classList.add("open"));
+}
+
+function showSwitchUserButton() {
+  // Add a "Switch User" option in the account menu
+  const list = document.getElementById("personList");
+  if (!list) return;
+
+  const divider = document.createElement("div");
+  divider.className = "divider";
+  list.appendChild(divider);
+
+  const switchRow = document.createElement("div");
+  switchRow.className = "person";
+  switchRow.style.cursor = "pointer";
+  switchRow.innerHTML = `<span class="name">👤 Switch user</span>`;
+  switchRow.addEventListener("click", () => {
+    closeAccountMenu();
+    clearStoredAuth();
+    state.claimedUsername = null;
+    state.pendingClaimUid = null;
+    location.reload(); // Full reload to restart claim flow
+  });
+  list.appendChild(switchRow);
+}
+
 // ===== FIREBASE / FIRESTORE =====
 let db = null;
 let auth = null;
@@ -180,11 +493,34 @@ async function initFirebase() {
     await window.firebase.signInAnonymously(auth);
     currentUser = auth.currentUser;
 
+    // Check if this device has a claimed username
+    const storedUsername = getStoredUsername();
+    const storedUid = getStoredUid();
+
+    if (storedUsername && storedUid === currentUser.uid) {
+      // Same device, same username - restore session
+      state.claimedUsername = storedUsername;
+      const userDataResult = await getUserDataForUsername(storedUsername);
+      if (userDataResult) {
+        setupUserDocListener(userDataResult.uid);
+      } else {
+        // Username mapping exists but user data gone - clear and restart
+        clearStoredAuth();
+        state.claimedUsername = null;
+        showUsernameEntryModal();
+      }
+    } else if (storedUsername && storedUid !== currentUser.uid) {
+      // Different device (or cleared storage) - need to re-link
+      state.claimedUsername = null;
+      showUsernameEntryModal();
+    } else {
+      // First time - no username claimed yet
+      showUsernameEntryModal();
+    }
+
     window.firebase.onAuthStateChanged(auth, (user) => {
       currentUser = user;
-      if (user) {
-        setupUserDocListener(user.uid);
-      } else {
+      if (!user) {
         teardownUserDocListener();
         teardownAllSharedMenuListeners();
         loadFromLocal();
@@ -260,9 +596,13 @@ function teardownAllSharedMenuListeners() {
 }
 
 async function saveUserDoc() {
-  if (!db || !currentUser) return false;
+  if (!db) return false;
+  // Use primaryUid if set (for multi-device), otherwise currentUser.uid
+  const saveUid = state.primaryUid || currentUser?.uid;
+  if (!saveUid) return false;
+
   try {
-    const userDocRef = window.firebase.doc(db, "users", currentUser.uid);
+    const userDocRef = window.firebase.doc(db, "users", saveUid);
     await window.firebase.setDoc(userDocRef, {
       profiles: state.profiles,
       data: state.data,
@@ -271,6 +611,20 @@ async function saveUserDoc() {
       activeSharedMenuId: state.activeSharedMenuId,
       updatedAt: window.firebase.serverTimestamp()
     });
+
+    // Also update username mapping with lastActive and profile names
+    if (state.claimedUsername) {
+      const usernameRef = window.firebase.doc(db, "usernames", state.claimedUsername.toLowerCase());
+      const profileNames = state.profiles.map(p => p.name);
+      const mealCount = Object.values(state.data || {}).reduce((sum, d) =>
+        sum + Object.values(d.week || {}).flatMap(m => Object.values(m)).filter(Boolean).length, 0);
+      await window.firebase.updateDoc(usernameRef, {
+        lastActive: window.firebase.serverTimestamp(),
+        profileNames: profileNames,
+        mealCount: mealCount
+      }).catch(() => {}); // Ignore if username doc doesn't exist yet
+    }
+
     saveToLocal();
     return true;
   } catch (e) {
@@ -632,6 +986,26 @@ function buildPersonList() {
       row.addEventListener("click", () => switchToSharedMenu(sm.id));
       list.appendChild(row);
     });
+  }
+
+  // Switch user button (only in personal mode)
+  if (!state.activeSharedMenuId) {
+    const divider = document.createElement("div");
+    divider.className = "divider";
+    list.appendChild(divider);
+
+    const switchRow = document.createElement("div");
+    switchRow.className = "person";
+    switchRow.style.cursor = "pointer";
+    switchRow.innerHTML = `<span class="name">👤 Switch user</span>`;
+    switchRow.addEventListener("click", () => {
+      closeAccountMenu();
+      clearStoredAuth();
+      state.claimedUsername = null;
+      state.pendingClaimUid = null;
+      location.reload();
+    });
+    list.appendChild(switchRow);
   }
 
   // Add person form (only show in personal mode)
@@ -1498,7 +1872,8 @@ if (PROXY_URL) {
 async function init() {
   state = {
     profiles: [], activeId: null, data: {},
-    sharedMenus: [], activeSharedMenuId: null, sharedMenuData: {}, sharedMenuUnsubscribes: {}
+    sharedMenus: [], activeSharedMenuId: null, sharedMenuData: {}, sharedMenuUnsubscribes: {},
+    claimedUsername: null, isClaimingUsername: false, pendingClaimUid: null
   };
 
   // Firebase config is injected at build time from GitHub Secrets
